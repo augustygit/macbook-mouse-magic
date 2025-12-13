@@ -25,12 +25,19 @@ class InputMonitor: ObservableObject {
         8: .none  // Virtual Button for "Show Desktop" key
     ]
     
+    // Double click mappings (defaults to .none)
+    @Published var doubleClickMappings: [Int: MouseAction] = [:]
+    
+    // Timers for double click detection
+    private var clickTimers: [Int: DispatchWorkItem] = [:]
+    
+    // Keyboard Tap for distinguishing Mouse Buttons that send keys
+    private var keyboardEventTap: CFMachPort?
+    private var keyboardRunLoopSource: CFRunLoopSource?
+    
     init() {
         startMonitoring()
     }
-    
-    private var keyboardEventTap: CFMachPort?
-    private var keyboardRunLoopSource: CFRunLoopSource?
     
     func startMonitoring() {
         // Reset if existing
@@ -73,14 +80,14 @@ class InputMonitor: ObservableObject {
              self.monitorStatus = "Failed to create mouse tap."
         }
         
-        // 2. Keyboard Monitor (For debugging/detection)
+        // 2. Keyboard Monitor (Restored for signature detection)
         let keyMask = (1 << CGEventType.keyDown.rawValue)
         if let keyTap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .defaultTap,
             eventsOfInterest: CGEventMask(keyMask),
-            callback: keyboardTapCallback, // Separate callback
+            callback: keyboardTapCallback,
             userInfo: UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
         ) {
             self.keyboardEventTap = keyTap
@@ -99,13 +106,8 @@ class InputMonitor: ObservableObject {
     
     func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .scrollWheel && isReverseScrollEnabled {
-            // Check if it is a continuous event (trackpad usually)
-            // 0 = Scroll (Discrete, Mouse), 1 = Pixel, 2 = Continuous (Trackpad)
-            // But checking 'isContinuous' field is safer.
             let isContinuous = event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
-            
             if !isContinuous {
-                // Invert Y-Axis (Axis 1)
                 let deltaY = event.getIntegerValueField(.scrollWheelEventDeltaAxis1)
                 let ptDeltaY = event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
                 let fixedPtDeltaY = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
@@ -114,7 +116,6 @@ class InputMonitor: ObservableObject {
                 event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: -ptDeltaY)
                 event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: -fixedPtDeltaY)
 
-                // Invert X-Axis (Axis 2) just in case
                 let deltaX = event.getIntegerValueField(.scrollWheelEventDeltaAxis2)
                 let ptDeltaX = event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)
                 let fixedPtDeltaX = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2)
@@ -139,12 +140,39 @@ class InputMonitor: ObservableObject {
                 }
             }
             
-            // Check if we have a mapping for this button
-            if let action = buttonMappings[buttonNumber], action != .none {
-                print("Intercepted Button \(buttonNumber), performing \(action)")
-                ActionPerformer.perform(action: action)
-                // Return nil to consume the event so it doesn't propagate
+            // --- Double Click Logic ---
+            if let timer = clickTimers[buttonNumber] {
+                timer.cancel()
+                clickTimers.removeValue(forKey: buttonNumber)
+                print("Debug: Double Click Detected for Button \(buttonNumber)")
+                
+                if let doubleAction = doubleClickMappings[buttonNumber], doubleAction != .none {
+                    print("Performing Double Click Action: \(doubleAction)")
+                    ActionPerformer.perform(action: doubleAction)
+                }
                 return nil
+            }
+            
+            let hasDoubleAction = (doubleClickMappings[buttonNumber] ?? .none) != .none
+            
+            if hasDoubleAction {
+                let workItem = DispatchWorkItem { [weak self] in
+                    guard let self = self else { return }
+                    self.clickTimers.removeValue(forKey: buttonNumber)
+                    if let action = self.buttonMappings[buttonNumber], action != .none {
+                         print("Performing Delayed Single Click Action: \(action)")
+                         ActionPerformer.perform(action: action)
+                    }
+                }
+                clickTimers[buttonNumber] = workItem
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: workItem)
+                return nil
+            } else {
+                if let action = buttonMappings[buttonNumber], action != .none {
+                    print("Intercepted Button \(buttonNumber), performing \(action)")
+                    ActionPerformer.perform(action: action)
+                    return nil
+                }
             }
         }
         return Unmanaged.passUnretained(event)
@@ -153,20 +181,28 @@ class InputMonitor: ObservableObject {
     func handleKeyboardEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .keyDown {
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+            let flags = event.flags
             
+            // Check for 'D' key (Key Code 2)
             if keyCode == 2 {
-                // Auto-detect: Add Button 8 (Show Desktop)
-                if !detectedButtons.contains(8) {
-                    DispatchQueue.main.async {
-                        self.detectedButtons.insert(8)
-                    }
-                }
+                print("DEBUG: 'D' Key Pressed. Flags: \(flags.rawValue)")
                 
-                // Check mapping for Virtual Button 8
-                if let action = buttonMappings[8], action != .none {
-                    print("Intercepted 'Show Desktop' Key (Cmd+D), performing \(action)")
-                    ActionPerformer.perform(action: action)
-                    return nil // Suppress the original keystroke
+                if flags.contains(.maskCommand) {
+                    print("DEBUG: Command+D detected -> Treating as Show Desktop Button")
+                    
+                    if !detectedButtons.contains(8) {
+                        DispatchQueue.main.async {
+                            self.detectedButtons.insert(8)
+                        }
+                    }
+                    
+                    if let action = buttonMappings[8], action != .none {
+                         print("Intercepted Command+D, performing \(action)")
+                         ActionPerformer.perform(action: action)
+                         return nil 
+                    }
+                } else {
+                    print("DEBUG: Naked 'D' detected -> Ignoring (Allowing typing)")
                 }
             }
         }

@@ -3,10 +3,11 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var inputMonitor: InputMonitor
     @ObservedObject var permissionsManager: PermissionsManager
+    @ObservedObject var launchManager: LaunchManager
     
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // Header
+            // ... (Header) ...
             HStack {
                 Text("MacMouseGestures")
                     .font(.headline)
@@ -54,6 +55,15 @@ struct SettingsView: View {
                 .font(.body)
                 .padding(.horizontal, 4)
             
+            // Launch at Login Toggle
+            Toggle("Launch at Login", isOn: Binding<Bool>(
+                get: { launchManager.isLaunchAtLoginEnabled },
+                set: { launchManager.toggleLaunchAtLogin(enabled: $0) }
+            ))
+            .toggleStyle(.checkbox)
+            .font(.body)
+            .padding(.horizontal, 4)
+            
             Divider()
             
             // Button Configuration Grid
@@ -64,29 +74,96 @@ struct SettingsView: View {
                     .padding(.horizontal, 4)
             }
 
-            VStack(spacing: 8) {
-                ForEach(sortedButtons, id: \.self) { buttonNumber in
-                    HStack {
-                        Text(buttonDisplayName(for: buttonNumber))
-                            .frame(width: 140, alignment: .leading)
-                        
-                        // Binding to dictionary value
-                        let binding = Binding<MouseAction>(
-                            get: { self.inputMonitor.buttonMappings[buttonNumber] ?? .none },
-                            set: { self.inputMonitor.buttonMappings[buttonNumber] = $0 }
-                        )
-                        
-                        Picker("", selection: binding) {
-                            ForEach(MouseAction.allCases) { action in
-                                Text(action.rawValue).tag(action)
-                            }
+            ScrollView {
+                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 8) {
+                    ForEach(sortedButtons, id: \.self) { buttonNumber in
+                        // Button Name Row (Spans 2 columns)
+                        GridRow {
+                            Text(buttonDisplayName(for: buttonNumber))
+                                .font(.headline)
+                                .gridCellColumns(2)
                         }
-                        .labelsHidden()
-                        .frame(maxWidth: .infinity)
+                        
+                        // Single Click Row
+                        GridRow {
+                            let singleBinding = Binding<MouseAction>(
+                                get: { self.inputMonitor.buttonMappings[buttonNumber] ?? .none },
+                                set: { self.inputMonitor.buttonMappings[buttonNumber] = $0 }
+                            )
+                            
+                            Menu {
+                                Picker("Action", selection: singleBinding) {
+                                    ForEach(MouseAction.allCases) { action in
+                                        Text(action.rawValue).tag(action)
+                                    }
+                                }
+                                .labelsHidden()
+                            } label: {
+                                HStack {
+                                    Text("1x")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                        .frame(width: 25, alignment: .leading)
+                                    
+                                    Text(singleBinding.wrappedValue.rawValue)
+                                        .truncationMode(.tail)
+                                    
+                                    Spacer()
+                                    
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                                .contentShape(Rectangle()) // Make entire area clickable
+                            }
+                            .menuStyle(.borderlessButton)
+                            .gridCellColumns(2) // Span across to look unified
+                        }
+                        
+                        // Double Click Row
+                        GridRow {
+                            let doubleBinding = Binding<MouseAction>(
+                                get: { self.inputMonitor.doubleClickMappings[buttonNumber] ?? .none },
+                                set: { self.inputMonitor.doubleClickMappings[buttonNumber] = $0 }
+                            )
+                            
+                            Menu {
+                                Picker("Action", selection: doubleBinding) {
+                                    ForEach(MouseAction.allCases) { action in
+                                        Text(action.rawValue).tag(action)
+                                    }
+                                }
+                                .labelsHidden()
+                            } label: {
+                                HStack {
+                                    Text("2x")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                        .frame(width: 25, alignment: .leading)
+                                    
+                                    Text(doubleBinding.wrappedValue.rawValue)
+                                        .truncationMode(.tail)
+                                    
+                                    Spacer()
+                                    
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .menuStyle(.borderlessButton)
+                            .gridCellColumns(2)
+                        }
+                        
+                        Divider()
+                            .gridCellColumns(2)
                     }
                 }
+                .padding(.horizontal, 4)
             }
-            .padding(.horizontal, 4)
+            // Constrain height to avoid huge window
+            .frame(maxHeight: 500)
             
             Divider()
             
